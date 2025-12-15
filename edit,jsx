@@ -1,0 +1,499 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import jsPDF from "jspdf";
+import "jspdf-autotable";
+import { useContext, useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
+import { FaEdit, FaFileInvoice, FaPlus, FaTrash } from "react-icons/fa";
+import Swal from "sweetalert2";
+import useAssets from "../../../../hooks/useAssets";
+import useAxiosPublic from "../../../../hooks/useAxiosPublic";
+import { AuthContext } from "../../../../providers/AuthProvider";
+
+export default function PurchaseManage() {
+  const axiosPublic = useAxiosPublic();
+  const queryClient = useQueryClient();
+  const { user } = useContext(AuthContext);
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingPurchase, setEditingPurchase] = useState(null);
+  const [items, setItems] = useState([
+    { productName: "", assetName: "", unit: "", qty: "", price: "" },
+  ]);
+  const [assets] = useAssets();
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    setValue,
+    formState: { errors },
+  } = useForm();
+
+  const watchItems = watch("items") || items;
+  const watchTotalPrice = watch("totalPrice") || 0;
+  const watchPaymentAmount = watch("paymentAmount") || 0;
+
+  // Fetch Vendors
+  const {
+    data: vendors = [],
+    isLoading: vendorsLoading,
+    error: vendorsError,
+  } = useQuery({
+    queryKey: ["vendors"],
+    queryFn: async () => (await axiosPublic.get("/vendors")).data,
+  });
+
+  // Fetch Purchases
+  const {
+    data: purchases = [],
+    isLoading: purchasesLoading,
+    error: purchasesError,
+  } = useQuery({
+    queryKey: ["purchases"],
+    queryFn: async () => (await axiosPublic.get("/purchases")).data,
+  });
+
+  // Calculate total & payment status
+  useEffect(() => {
+    const total = watchItems.reduce(
+      (sum, item) => sum + (Number(item.qty) || 0) * (Number(item.price) || 0),
+      0
+    );
+    setValue("totalPrice", total);
+    setValue("purchasePrice", total);
+  }, [watchItems, setValue]);
+
+  useEffect(() => {
+    const total = Number(watchTotalPrice) || 0;
+    const payment = Number(watchPaymentAmount) || 0;
+    setValue("paymentStatus", payment >= total && total > 0 ? "paid" : "due");
+  }, [watchTotalPrice, watchPaymentAmount, setValue]);
+
+  // Mutations
+  const createMutation = useMutation({
+    mutationFn: async (data) => axiosPublic.post("/purchases", data),
+    onSuccess: () => {
+      queryClient.invalidateQueries(["purchases"]);
+      Swal.fire({
+        icon: "success",
+        title: "Purchase Created!",
+        timer: 2000,
+        showConfirmButton: false,
+      });
+      handleCloseModal();
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, data }) =>
+      axiosPublic.patch(`/purchases/${id}`, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries(["purchases"]);
+      Swal.fire({
+        icon: "success",
+        title: "Purchase Updated!",
+        timer: 2000,
+        showConfirmButton: false,
+      });
+      handleCloseModal();
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id) => axiosPublic.delete(`/purchases/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries(["purchases"]);
+      Swal.fire({
+        icon: "success",
+        title: "Purchase Deleted!",
+        timer: 2000,
+        showConfirmButton: false,
+      });
+    },
+  });
+
+  // Handlers
+  const handleAddItem = () => {
+    const newItems = [
+      ...items,
+      { productName: "", assetName: "", unit: "", qty: "", price: "" },
+    ];
+    setItems(newItems);
+    setValue("items", newItems);
+  };
+
+  const handleRemoveItem = (index) => {
+    if (items.length > 1) {
+      const newItems = items.filter((_, i) => i !== index);
+      setItems(newItems);
+      setValue("items", newItems);
+    }
+  };
+
+  const handleItemChange = (index, field, value) => {
+    const newItems = [...items];
+    newItems[index][field] = value;
+    setItems(newItems);
+    setValue("items", newItems);
+  };
+
+  const handleCreate = () => {
+    setEditingPurchase(null);
+    setItems([
+      { productName: "", assetName: "", unit: "", qty: "", price: "" },
+    ]);
+    reset({
+      vendorId: "",
+      orderStatus: "ordered",
+      purchaseDate: new Date().toISOString().split("T")[0],
+      items: [{ productName: "", assetName: "", unit: "", qty: "", price: "" }],
+      totalPrice: 0,
+      purchasePrice: 0,
+      paymentAmount: 0,
+      dueAmount: 0,
+      note: "",
+      paymentStatus: "due",
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleEdit = (purchase) => {
+    setEditingPurchase(purchase);
+    const purchaseItems = (purchase.items || []).map((it) => ({
+      productName: it.productName,
+      assetName:
+        it.assetName ||
+        assets.find((a) => a._id === it.productName)?.name ||
+        "",
+      unit: it.unit || assets.find((a) => a._id === it.productName)?.unit || "",
+      qty: it.qty,
+      price: it.price,
+    }));
+    setItems(
+      purchaseItems.length
+        ? purchaseItems
+        : [{ productName: "", assetName: "", unit: "", qty: "", price: "" }]
+    );
+    reset({
+      vendorId: purchase.vendorId || "",
+      orderStatus: purchase.orderStatus || "ordered",
+      purchaseDate: purchase.purchaseDate
+        ? purchase.purchaseDate.split("T")[0]
+        : new Date().toISOString().split("T")[0],
+      items: purchaseItems,
+      totalPrice: purchase.totalPrice || 0,
+      purchasePrice: purchase.purchasePrice || purchase.totalPrice || 0,
+      paymentAmount: purchase.paymentAmount || 0,
+      dueAmount: purchase.dueAmount || 0,
+      note: purchase.note || "",
+      paymentStatus: purchase.paymentStatus || "due",
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleCloseModal = () => {
+    setIsModalOpen(false);
+    setEditingPurchase(null);
+    setItems([
+      { productName: "", assetName: "", unit: "", qty: "", price: "" },
+    ]);
+    reset();
+  };
+
+  const handleDelete = (purchase) => {
+    Swal.fire({
+      title: "Are you sure?",
+      text: `Do you want to delete this purchase?`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#d33",
+      cancelButtonColor: "#3085d6",
+      confirmButtonText: "Yes, delete it!",
+    }).then((result) => {
+      if (result.isConfirmed) deleteMutation.mutate(purchase._id);
+    });
+  };
+
+  const onSubmit = (data) => {
+    const itemsToUse =
+      Array.isArray(data.items) && data.items.length ? data.items : items;
+    const formattedItems = itemsToUse
+      .filter((item) => item.productName && item.qty && item.price)
+      .map((item) => ({
+        productName: item.productName,
+        assetName: item.assetName,
+        unit: item.unit,
+        qty: Number(item.qty),
+        price: Number(item.price),
+      }));
+
+    if (!formattedItems.length) {
+      Swal.fire({ icon: "error", title: "Add at least one item" });
+      return;
+    }
+
+    const totalPrice = Number(data.totalPrice) || 0;
+    const paymentAmount = Number(data.paymentAmount) || 0;
+    const vendorInfo = vendors.find((v) => v._id === data.vendorId) || {};
+
+    const purchaseData = {
+      ...data,
+      items: formattedItems,
+      totalPrice,
+      purchasePrice: Number(data.purchasePrice) || totalPrice,
+      paymentAmount,
+      dueAmount:
+        totalPrice - paymentAmount > 0 ? totalPrice - paymentAmount : 0,
+      qty: formattedItems.reduce((sum, item) => sum + item.qty, 0),
+      paymentStatus:
+        paymentAmount >= totalPrice && totalPrice > 0 ? "paid" : "due",
+      createdBy: user?.email || user?.displayName || "unknown",
+      vendorPhone: vendorInfo.phone || "-",
+      vendorAddress: vendorInfo.address || "-",
+    };
+
+    if (editingPurchase) {
+      updateMutation.mutate({ id: editingPurchase._id, data: purchaseData });
+    } else {
+      createMutation.mutate(purchaseData);
+    }
+  };
+
+  const getVendorName = (purchase) =>
+    vendors.find((v) => v._id === purchase.vendorId)?.name || "-";
+
+  const generateInvoicePDF = (purchase) => {
+    const doc = new jsPDF();
+    doc.setFontSize(18);
+    doc.text("Purchase Invoice", 14, 22);
+    doc.setFontSize(12);
+    doc.text(`Vendor: ${getVendorName(purchase)}`, 14, 32);
+    doc.text(`Phone: ${purchase.vendorPhone || "-"}`, 14, 38);
+    doc.text(`Address: ${purchase.vendorAddress || "-"}`, 14, 44);
+    doc.text(
+      `Purchase Date: ${
+        purchase.purchaseDate
+          ? new Date(purchase.purchaseDate).toLocaleDateString()
+          : "-"
+      }`,
+      14,
+      50
+    );
+    doc.text(`Created By: ${purchase.createdBy}`, 14, 56);
+
+    const tableColumn = ["Product", "Unit", "Qty", "Price", "Total"];
+    const tableRows = purchase.items.map((item) => [
+      item.assetName || item.productName,
+      item.unit,
+      item.qty,
+      item.price,
+      item.qty * item.price,
+    ]);
+
+    doc.autoTable({
+      startY: 64,
+      head: [tableColumn],
+      body: tableRows,
+      theme: "grid",
+    });
+
+    const finalY = doc.lastAutoTable.finalY || 64;
+    doc.text(`Total: BDT ${purchase.totalPrice}`, 14, finalY + 10);
+    doc.text(`Paid: BDT ${purchase.paymentAmount}`, 14, finalY + 16);
+    doc.text(`Due: BDT ${purchase.dueAmount}`, 14, finalY + 22);
+    doc.save(`Invoice_${purchase._id}.pdf`);
+  };
+
+  if (vendorsLoading || purchasesLoading)
+    return (
+      <div className="flex justify-center items-center min-h-screen">
+        <span className="loading loading-spinner loading-lg"></span>
+      </div>
+    );
+  if (vendorsError || purchasesError)
+    return <div className="alert alert-error p-6">Error loading data</div>;
+
+  return (
+    <div className="p-4 md:p-6">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-bold">Purchase Management</h2>
+        <button onClick={handleCreate} className="btn btn-primary gap-2">
+          <FaPlus /> Add Purchase
+        </button>
+      </div>
+
+      {/* MOBILE CARD VIEW */}
+      <div className="grid grid-cols-1 gap-4 md:hidden">
+        {purchases.length === 0 ? (
+          <div className="text-center py-10 bg-base-200 rounded-xl">
+            No purchases found
+          </div>
+        ) : (
+          purchases.map((purchase) => (
+            <div
+              key={purchase._id}
+              className="bg-base-100 shadow-md rounded-xl p-4 border"
+            >
+              <div className="flex justify-between items-center mb-2">
+                <h3 className="font-bold text-lg">{getVendorName(purchase)}</h3>
+                <span
+                  className={`badge ${
+                    purchase.orderStatus === "received"
+                      ? "badge-success"
+                      : "badge-warning"
+                  }`}
+                >
+                  {purchase.orderStatus}
+                </span>
+              </div>
+              <p className="text-sm">
+                <span className="font-bold">Products:</span>{" "}
+                {purchase.items.map((i) => i.assetName).join(", ")}
+              </p>
+              <p className="text-sm">
+                <span className="font-bold">Date:</span>{" "}
+                {purchase.purchaseDate
+                  ? new Date(purchase.purchaseDate).toLocaleDateString()
+                  : "-"}
+              </p>
+              <p className="text-sm">
+                <span className="font-bold">Phone:</span>{" "}
+                {purchase.vendorPhone || "-"}
+              </p>
+              <p className="text-sm">
+                <span className="font-bold">Address:</span>{" "}
+                {purchase.vendorAddress || "-"}
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 mt-3">
+                <div className="bg-base-200 p-2 rounded-lg text-center">
+                  <p className="text-xs opacity-70">Total Qty</p>
+                  <p className="font-bold">
+                    {purchase.items.reduce((sum, i) => sum + i.qty, 0)}
+                  </p>
+                </div>
+                <div className="bg-base-200 p-2 rounded-lg text-center">
+                  <p className="text-xs opacity-70">Total Price</p>
+                  <p className="font-bold">BDT {purchase.totalPrice}</p>
+                </div>
+                <div className="bg-base-200 p-2 rounded-lg text-center">
+                  <p className="text-xs opacity-70">Paid</p>
+                  <p className="font-bold">BDT {purchase.paymentAmount}</p>
+                </div>
+                <div className="bg-base-200 p-2 rounded-lg text-center">
+                  <p className="text-xs opacity-70">Due</p>
+                  <p className="font-bold">BDT {purchase.dueAmount}</p>
+                </div>
+              </div>
+
+              <div className="mt-3 flex gap-2">
+                <button
+                  onClick={() => handleEdit(purchase)}
+                  className="btn btn-info btn-sm w-full"
+                >
+                  <FaEdit /> Edit
+                </button>
+                <button
+                  onClick={() => handleDelete(purchase)}
+                  className="btn btn-error btn-sm w-full"
+                >
+                  <FaTrash /> Delete
+                </button>
+                <button
+                  onClick={() => generateInvoicePDF(purchase)}
+                  className="btn btn-success btn-sm w-full"
+                >
+                  <FaFileInvoice /> Invoice
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* DESKTOP TABLE VIEW */}
+      <div className="overflow-x-auto hidden md:block">
+        <table className="table table-zebra w-full">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Vendor</th>
+              <th>Products</th>
+              <th>Date</th>
+              <th>Status</th>
+              <th>Qty</th>
+              <th>Total Price</th>
+              <th>Paid</th>
+              <th>Due</th>
+              <th>Created By</th>
+              <th>Phone</th>
+              <th>Address</th>
+              <th className="text-center">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {purchases.length === 0 ? (
+              <tr>
+                <td colSpan="13" className="text-center py-12">
+                  No purchases found
+                </td>
+              </tr>
+            ) : (
+              purchases.map((purchase, index) => (
+                <tr key={purchase._id}>
+                  <td>{index + 1}</td>
+                  <td>{getVendorName(purchase)}</td>
+                  <td>{purchase.items.map((i) => i.assetName).join(", ")}</td>
+                  <td>
+                    {purchase.purchaseDate
+                      ? new Date(purchase.purchaseDate).toLocaleDateString()
+                      : "-"}
+                  </td>
+                  <td>
+                    <span
+                      className={`badge ${
+                        purchase.orderStatus === "received"
+                          ? "badge-success"
+                          : "badge-warning"
+                      }`}
+                    >
+                      {purchase.orderStatus}
+                    </span>
+                  </td>
+                  <td>{purchase.items.reduce((sum, i) => sum + i.qty, 0)}</td>
+                  <td>BDT {purchase.totalPrice}</td>
+                  <td>BDT {purchase.paymentAmount}</td>
+                  <td>BDT {purchase.dueAmount}</td>
+                  <td>{purchase.createdBy}</td>
+                  <td>{purchase.vendorPhone || "-"}</td>
+                  <td>{purchase.vendorAddress || "-"}</td>
+                  <td className="flex gap-2 justify-center">
+                    <button
+                      onClick={() => handleEdit(purchase)}
+                      className="btn btn-sm btn-info"
+                    >
+                      <FaEdit />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(purchase)}
+                      className="btn btn-sm btn-error"
+                    >
+                      <FaTrash />
+                    </button>
+                    <button
+                      onClick={() => generateInvoicePDF(purchase)}
+                      className="btn btn-sm btn-success"
+                    >
+                      <FaFileInvoice />
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
